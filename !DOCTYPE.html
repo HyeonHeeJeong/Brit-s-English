@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Suneung English Problem Generator</title>
+    <!-- Tailwind CSS CDN -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Inter Font -->
+    <style>
+        body { font-family: 'Inter', sans-serif; background-color: #f8f8f8; }
+        /* Style for the generated content area */
+        #output-area {
+            white-space: pre-wrap; /* Preserve formatting from Markdown/LLM output */
+        }
+        .loading-animation {
+            border-top-color: #3b82f6;
+            -webkit-animation: spinner 1.2s linear infinite;
+            animation: spinner 1.2s linear infinite;
+        }
+        @-webkit-keyframes spinner {
+            0% { -webkit-transform: rotate(0deg); }
+            100% { -webkit-transform: rotate(360deg); }
+        }
+        @keyframes spinner {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+    </style>
+</head>
+<body class="min-h-screen p-4 sm:p-8 flex items-center justify-center">
+
+    <div class="w-full max-w-4xl bg-white shadow-xl rounded-2xl p-6 sm:p-10 border border-gray-100">
+
+        <h1 class="text-3xl sm:text-4xl font-extrabold text-blue-800 mb-6 text-center tracking-tight">
+            수능 영어 고난도 문제 생성기
+        </h1>
+        <p class="text-gray-500 mb-8 text-center">
+            원하는 문제 유형을 선택하고 '문제 생성' 버튼을 눌러보세요. Gemini AI가 고난도 수능 스타일 문제를 즉시 생성합니다.
+        </p>
+
+        <!-- Control Panel -->
+        <div class="flex flex-col sm:flex-row gap-4 mb-8 p-4 bg-blue-50 rounded-xl border border-blue-200">
+            
+            <!-- Type Selector -->
+            <div class="flex-1">
+                <label for="problem-type" class="block text-sm font-medium text-gray-700 mb-2">문제 유형 선택:</label>
+                <select id="problem-type" class="w-full p-3 border border-blue-300 rounded-lg focus:ring-blue-500 focus:border-blue-500 transition duration-150 ease-in-out shadow-sm bg-white">
+                    <option value="Sequence">순서 찾기 (고난도)</option>
+                    <option value="Grammar">어법 오류 찾기 (고난도)</option>
+                    <option value="Blank">빈칸 추론 (고난도)</option>
+                </select>
+            </div>
+            
+            <!-- Generate Button -->
+            <div class="sm:w-auto sm:self-end">
+                <button id="generate-btn" 
+                        class="w-full sm:w-48 py-3 px-6 bg-blue-600 text-white font-semibold rounded-lg shadow-md hover:bg-blue-700 focus:outline-none focus:ring-4 focus:ring-blue-500 focus:ring-opacity-50 transition duration-300 ease-in-out transform hover:scale-[1.01] disabled:bg-gray-400 disabled:cursor-not-allowed flex items-center justify-center"
+                        onclick="generateProblem()">
+                    <span id="button-text">문제 생성</span>
+                    <div id="loading-spinner" class="hidden w-5 h-5 border-2 border-white border-solid rounded-full loading-animation ml-2"></div>
+                </button>
+            </div>
+        </div>
+
+        <!-- Output Area -->
+        <div id="result-container" class="mt-8">
+            <h2 id="result-title" class="text-2xl font-bold text-gray-800 mb-4 border-b pb-2"></h2>
+            <div id="output-area" class="p-4 sm:p-6 bg-gray-50 rounded-xl border border-gray-200 text-lg leading-relaxed text-gray-800">
+                <p class="text-center text-gray-400 italic" id="placeholder-text">
+                    문제를 생성하려면 위에서 유형을 선택하고 버튼을 눌러주세요.
+                </p>
+            </div>
+            <!-- Answer Toggle -->
+            <div class="mt-4">
+                <button id="answer-toggle-btn" class="hidden py-2 px-4 bg-indigo-500 text-white font-medium rounded-lg shadow-md hover:bg-indigo-600 transition duration-200" onclick="toggleAnswer()">
+                    정답 및 해설 보기
+                </button>
+            </div>
+        </div>
+
+    </div>
+
+    <script type="module">
+        // Global constants for API access
+        const apiKey = ""; 
+        const API_URL = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${apiKey}`;
+
+        const generateBtn = document.getElementById('generate-btn');
+        const outputArea = document.getElementById('output-area');
+        const resultTitle = document.getElementById('result-title');
+        const buttonText = document.getElementById('button-text');
+        const loadingSpinner = document.getElementById('loading-spinner');
+        const placeholderText = document.getElementById('placeholder-text');
+        const answerToggleBtn = document.getElementById('answer-toggle-btn');
+
+        let lastGeneratedProblem = null; // Store the last response for answer toggle
+
+        /**
+         * Converts plain text output (Markdown) into HTML structure for display.
+         * Note: This is a simple conversion for basic text display.
+         * @param {string} text 
+         * @returns {string} HTML string
+         */
+        function simpleMarkdownToHtml(text) {
+            // 1. Bold text (**)
+            let html = text.replace(/\*\*(.*?)\*\*/gs, '<strong>$1</strong>');
+            // 2. Headings (## or \#\#)
+            html = html.replace(/## (.*)/g, '<h3 class="text-xl font-semibold mt-4 mb-2 text-gray-700">$1</h3>');
+            // 3. New lines to <br> (for pre-wrap in CSS)
+            // html = html.replace(/\n/g, '<br>');
+            return html;
+        }
+
+        /**
+         * Function to make the API call with exponential backoff.
+         * @param {object} payload - The request body.
+         * @param {number} maxRetries - Maximum number of retries.
+         * @param {number} delay - Initial delay in milliseconds.
+         * @returns {Promise<object>} The API response JSON.
+         */
+        async function fetchWithBackoff(payload, maxRetries = 3, delay = 1000) {
+            for (let i = 0; i < maxRetries; i++) {
+                try {
+                    const response = await fetch(API_URL, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(payload)
+                    });
+
+                    if (response.ok) {
+                        return await response.json();
+                    } else if (response.status === 429 && i < maxRetries - 1) {
+                        // Rate limit error (429), retry after delay
+                        await new Promise(resolve => setTimeout(resolve, delay));
+                        delay *= 2; // Exponential backoff
+                    } else {
+                        // Other error, throw
+                        const errorBody = await response.text();
+                        throw new Error(`API Error ${response.status}: ${errorBody}`);
+                    }
+                } catch (error) {
+                    if (i === maxRetries - 1) throw error;
+                    // Wait for retry
+                    await new Promise(resolve => setTimeout(resolve, delay));
+                    delay *= 2;
+                }
+            }
+        }
+
+        window.generateProblem = async function() {
+            const problemType = document.getElementById('problem-type').value;
+
+            // UI State: Loading
+            generateBtn.disabled = true;
+            buttonText.textContent = '생성 중...';
+            loadingSpinner.classList.remove('hidden');
+            outputArea.innerHTML = '';
+            resultTitle.textContent = '';
+            answerToggleBtn.classList.add('hidden');
+            placeholderText.classList.remove('hidden');
+            placeholderText.textContent = '문제를 생성하고 있습니다. 잠시만 기다려주세요...';
+            lastGeneratedProblem = null;
+
+            const systemInstruction = {
+                parts: [{ 
+                    text: `당신은 대한민국 수능(CSAT) 영어 영역의 고난도 문제를 전문적으로 출제하는 교육 전문가입니다.
+                    요청된 문제 유형과 난이도를 정확히 반영하여, 수능 스타일의 복잡하고 추상적인 지문과 까다로운 선지를 포함한 문제를 생성해야 합니다.
+                    응답은 '문제'와 '정답 및 해설'을 명확히 구분하여 단일 마크다운 텍스트로 제공해야 합니다.
+                    '정답 및 해설' 부분은 문제 부분과 명확히 구분되어야 하며, 문제 풀이 후에 볼 수 있도록 정답과 상세한 논리적 해설을 포함해야 합니다.
+                    문제와 해설을 분리하는 구분선(---)을 반드시 사용하십시오.
+                    문제의 지문과 선지는 영어로 작성되어야 하며, 문제 지시문과 정답 및 해설은 한국어로 작성하십시오.
+                    ` 
+                }]
+            };
+
+            const userQuery = `고난도 수능 영어 ${problemType} 문제(3점짜리 스타일) 1개를 생성하고, 이어서 상세한 정답 및 해설을 한국어로 작성해 주세요. 지문은 난이도 높은 학술적 내용으로 구성하십시오.`;
+
+            const payload = {
+                contents: [{ parts: [{ text: userQuery }] }],
+                systemInstruction: systemInstruction,
+            };
+
+            try {
+                const result = await fetchWithBackoff(payload);
+                const fullText = result.candidates?.[0]?.content?.parts?.[0]?.text || '문제를 생성하지 못했습니다. 다시 시도해 주세요.';
+                
+                lastGeneratedProblem = fullText;
+                
+                // 텍스트를 문제와 해설로 분리
+                const parts = fullText.split(/---+\s*정답 및 해설/i);
+                const problem = parts[0].trim();
+                const answerSection = parts.length > 1 ? "정답 및 해설" + parts[1].trim() : "해설을 찾을 수 없습니다.";
+
+                // 문제만 먼저 출력
+                outputArea.innerHTML = simpleMarkdownToHtml(problem);
+                resultTitle.textContent = `[생성된 고난도 ${problemType} 문제]`;
+                placeholderText.classList.add('hidden');
+
+                // 해설은 별도 저장 후 버튼 활성화
+                answerToggleBtn.classList.remove('hidden');
+                answerToggleBtn.dataset.problem = problem;
+                answerToggleBtn.dataset.answer = answerSection;
+                answerToggleBtn.dataset.state = 'hidden'; // Initial state is hidden
+                answerToggleBtn.textContent = '정답 및 해설 보기';
+
+            } catch (error) {
+                console.error("Error generating problem:", error);
+                outputArea.innerHTML = `<p class="text-red-600 font-bold">오류 발생: ${error.message}. API 호출에 실패했습니다. 콘솔을 확인해주세요.</p>`;
+                placeholderText.classList.add('hidden');
+            } finally {
+                // UI State: Ready
+                generateBtn.disabled = false;
+                buttonText.textContent = '문제 생성';
+                loadingSpinner.classList.add('hidden');
+            }
+        }
+
+        window.toggleAnswer = function() {
+            const currentState = answerToggleBtn.dataset.state;
+            const problem = answerToggleBtn.dataset.problem;
+            const answer = answerToggleBtn.dataset.answer;
+
+            if (currentState === 'hidden') {
+                // Show Answer
+                outputArea.innerHTML = simpleMarkdownToHtml(problem) + '<hr class="my-4 border-gray-300">' + simpleMarkdownToHtml(answer);
+                answerToggleBtn.textContent = '문제만 다시 보기';
+                answerToggleBtn.dataset.state = 'shown';
+                outputArea.scrollTop = outputArea.scrollHeight; // Scroll to bottom
+            } else {
+                // Show Problem only
+                outputArea.innerHTML = simpleMarkdownToHtml(problem);
+                answerToggleBtn.textContent = '정답 및 해설 보기';
+                answerToggleBtn.dataset.state = 'hidden';
+            }
+        }
+    </script>
+
+</body>
+</html>
